@@ -306,6 +306,8 @@ struct dht_local {
 
     dht_refresh_layout_unlock_t refresh_layout_unlock;
     dht_refresh_layout_done_handle refresh_layout_done;
+    gf_boolean_t parent_layout_refreshed;
+    gf_boolean_t parent_layout2_refreshed;
 
     uint32_t uid;
     uint32_t gid;
@@ -1177,6 +1179,9 @@ dht_layout_missing_dirs(dht_layout_t *layout);
 
 int
 dht_refresh_layout(call_frame_t *frame);
+
+int
+dht_refresh_parent_layout(xlator_t *this, inode_t *parent, call_stub_t *stub);
 
 int
 dht_build_parent_loc(xlator_t *this, loc_t *parent, loc_t *child,

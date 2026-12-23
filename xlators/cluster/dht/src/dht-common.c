@@ -7811,14 +7811,13 @@ resume:
     return 0;
 }
 
-static int
-dht_handle_parent_layout_change(xlator_t *this, call_stub_t *stub)
+int
+dht_refresh_parent_layout(xlator_t *this, inode_t *parent, call_stub_t *stub)
 {
     call_frame_t *refresh_frame = NULL, *frame = NULL;
-    dht_local_t *refresh_local = NULL, *local = NULL;
+    dht_local_t *refresh_local = NULL;
 
     frame = stub->frame;
-    local = frame->local;
 
     refresh_frame = copy_frame(frame);
     if (!refresh_frame) {
@@ -7831,11 +7830,12 @@ dht_handle_parent_layout_change(xlator_t *this, call_stub_t *stub)
     if (!refresh_local) {
         gf_msg(this->name, GF_LOG_ERROR, ENOMEM, DHT_MSG_NO_MEMORY,
                "mem allocation failed for refresh_local");
+        DHT_STACK_DESTROY(refresh_frame);
         return -1;
     }
 
-    refresh_local->loc.inode = inode_ref(local->loc.parent);
-    gf_uuid_copy(refresh_local->loc.gfid, local->loc.parent->gfid);
+    refresh_local->loc.inode = inode_ref(parent);
+    gf_uuid_copy(refresh_local->loc.gfid, parent->gfid);
 
     refresh_local->stub = stub;
 
@@ -7844,6 +7844,14 @@ dht_handle_parent_layout_change(xlator_t *this, call_stub_t *stub)
 
     dht_refresh_layout(refresh_frame);
     return 0;
+}
+
+static int
+dht_handle_parent_layout_change(xlator_t *this, call_stub_t *stub)
+{
+    dht_local_t *local = stub->frame->local;
+
+    return dht_refresh_parent_layout(this, local->loc.parent, stub);
 }
 
 static int32_t
@@ -10071,6 +10079,15 @@ err:
     return 0;
 }
 
+static int dht_rmdir_do(call_frame_t *frame, xlator_t *this);
+
+static int32_t
+dht_rmdir_after_parent_refresh(call_frame_t *frame, xlator_t *this, loc_t *loc,
+                              int flags, dict_t *xdata)
+{
+    return dht_rmdir_do(frame, this);
+}
+
 static int
 dht_rmdir_do(call_frame_t *frame, xlator_t *this)
 {
@@ -10078,6 +10095,7 @@ dht_rmdir_do(call_frame_t *frame, xlator_t *this)
     dht_conf_t *conf = NULL;
     int ret = -1;
     xlator_t *hashed_subvol = NULL;
+    call_stub_t *stub = NULL;
     char gfid[GF_UUID_BUF_SIZE] = {0};
 
     VALIDATE_OR_GOTO(frame->local, err);
@@ -10091,7 +10109,9 @@ dht_rmdir_do(call_frame_t *frame, xlator_t *this)
     local->call_cnt = conf->subvolume_cnt;
 
     /* first remove from non-hashed_subvol */
-    hashed_subvol = dht_subvol_get_hashed(this, &local->loc);
+    hashed_subvol = conf->subvolume_cnt == 1
+                        ? conf->subvolumes[0]
+                        : dht_subvol_get_hashed(this, &local->loc);
 
     if (!hashed_subvol) {
         gf_uuid_unparse(local->loc.gfid, gfid);
@@ -10099,6 +10119,25 @@ dht_rmdir_do(call_frame_t *frame, xlator_t *this)
         gf_msg(this->name, GF_LOG_WARNING, 0, DHT_MSG_HASHED_SUBVOL_GET_FAILED,
                "Failed to get hashed subvol for %s (gfid = %s)",
                local->loc.path, gfid);
+        /* A lookup while a child was down can cache an incomplete parent
+         * layout. Child-up does not make the kernel look up a cached mount
+         * root again. Refresh before taking namespace locks, once per FOP.
+         */
+        if (!local->parent_layout_refreshed && local->loc.parent) {
+            local->parent_layout_refreshed = _gf_true;
+            stub = fop_rmdir_stub(frame, dht_rmdir_after_parent_refresh,
+                                  &local->loc, local->flags, NULL);
+            if (stub &&
+                dht_refresh_parent_layout(this, local->loc.parent, stub) == 0)
+                return 0;
+            if (stub)
+                call_stub_destroy(stub);
+            local->op_errno = ENOMEM;
+        } else {
+            local->op_errno = EIO;
+        }
+        local->op_ret = -1;
+        goto out;
     } else {
         local->hashed_subvol = hashed_subvol;
     }
