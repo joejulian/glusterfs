@@ -1908,9 +1908,9 @@ err:
     return -1;
 }
 
-int
-dht_rename(call_frame_t *frame, xlator_t *this, loc_t *oldloc, loc_t *newloc,
-           dict_t *xdata)
+static int32_t
+dht_rename_with_layout(call_frame_t *frame, xlator_t *this, loc_t *oldloc,
+                       loc_t *newloc, dict_t *xdata)
 {
     xlator_t *src_cached = NULL;
     xlator_t *src_hashed = NULL;
@@ -1919,6 +1919,8 @@ dht_rename(call_frame_t *frame, xlator_t *this, loc_t *oldloc, loc_t *newloc,
     int op_errno = -1;
     int ret = -1;
     dht_local_t *local = NULL;
+    call_stub_t *stub = NULL;
+    inode_t *parent = NULL;
     char gfid[GF_UUID_BUF_SIZE] = {0};
     char newgfid[GF_UUID_BUF_SIZE] = {0};
 
@@ -1926,6 +1928,12 @@ dht_rename(call_frame_t *frame, xlator_t *this, loc_t *oldloc, loc_t *newloc,
     VALIDATE_OR_GOTO(this, err);
     VALIDATE_OR_GOTO(oldloc, err);
     VALIDATE_OR_GOTO(newloc, err);
+
+    local = frame->local;
+    if (local->op_ret < 0) {
+        op_errno = local->op_errno;
+        goto err;
+    }
 
     gf_uuid_unparse(oldloc->inode->gfid, gfid);
 
@@ -1935,8 +1943,13 @@ dht_rename(call_frame_t *frame, xlator_t *this, loc_t *oldloc, loc_t *newloc,
                "No hashed subvolume in layout for path=%s,"
                "(gfid = %s)",
                oldloc->path, gfid);
-        op_errno = EINVAL;
-        goto err;
+        if (local->parent_layout_refreshed || !oldloc->parent) {
+            op_errno = EIO;
+            goto err;
+        }
+        local->parent_layout_refreshed = _gf_true;
+        parent = oldloc->parent;
+        goto refresh;
     }
 
     src_cached = dht_subvol_get_cached(this, oldloc->inode);
@@ -1954,34 +1967,22 @@ dht_rename(call_frame_t *frame, xlator_t *this, loc_t *oldloc, loc_t *newloc,
     if (!dst_hashed) {
         gf_msg(this->name, GF_LOG_INFO, 0, DHT_MSG_RENAME_FAILED,
                "No hashed subvolume in layout for path=%s", newloc->path);
-        op_errno = EINVAL;
-        goto err;
+        if (local->parent_layout2_refreshed || !newloc->parent) {
+            op_errno = EIO;
+            goto err;
+        }
+        local->parent_layout2_refreshed = _gf_true;
+        parent = newloc->parent;
+        goto refresh;
     }
 
     if (newloc->inode)
         dst_cached = dht_subvol_get_cached(this, newloc->inode);
 
-    local = dht_local_init(frame, oldloc, NULL, GF_FOP_RENAME);
-    if (!local) {
-        op_errno = ENOMEM;
-        goto err;
-    }
-    /* cached_subvol will be set from dht_local_init, reset it to NULL,
-       as the logic of handling rename is different  */
-    local->cached_subvol = NULL;
-
-    ret = loc_copy(&local->loc2, newloc);
-    if (ret == -1) {
-        op_errno = ENOMEM;
-        goto err;
-    }
-
     local->src_hashed = src_hashed;
     local->src_cached = src_cached;
     local->dst_hashed = dst_hashed;
     local->dst_cached = dst_cached;
-    if (xdata)
-        local->xattr_req = dict_ref(xdata);
 
     if (newloc->inode)
         gf_uuid_unparse(newloc->inode->gfid, newgfid);
@@ -2006,11 +2007,55 @@ dht_rename(call_frame_t *frame, xlator_t *this, loc_t *oldloc, loc_t *newloc,
 
     return 0;
 
+refresh:
+    /* Namespace locks cannot be chosen until both parent layouts cover the
+     * entry names. Retry each missing parent once, before acquiring locks.
+     */
+    stub = fop_rename_stub(frame, dht_rename_with_layout, oldloc, newloc, xdata);
+    if (stub && dht_refresh_parent_layout(this, parent, stub) == 0)
+        return 0;
+    if (stub)
+        call_stub_destroy(stub);
+    op_errno = ENOMEM;
+
 err:
     op_errno = (op_errno == -1) ? errno : op_errno;
     DHT_STACK_UNWIND(rename, frame, -1, op_errno, NULL, NULL, NULL, NULL, NULL,
                      NULL);
 
+    return 0;
+}
+
+int
+dht_rename(call_frame_t *frame, xlator_t *this, loc_t *oldloc, loc_t *newloc,
+           dict_t *xdata)
+{
+    dht_local_t *local = NULL;
+    int op_errno = EINVAL;
+
+    VALIDATE_OR_GOTO(frame, err);
+    VALIDATE_OR_GOTO(this, err);
+    VALIDATE_OR_GOTO(oldloc, err);
+    VALIDATE_OR_GOTO(newloc, err);
+
+    op_errno = ENOMEM;
+    local = dht_local_init(frame, oldloc, NULL, GF_FOP_RENAME);
+    if (!local)
+        goto err;
+
+    /* Rename tracks the source and destination caches separately. */
+    local->cached_subvol = NULL;
+    if (loc_copy(&local->loc2, newloc) < 0)
+        goto err;
+    if (xdata)
+        local->xattr_req = dict_ref(xdata);
+    local->op_ret = 0;
+
+    return dht_rename_with_layout(frame, this, oldloc, newloc, xdata);
+
+err:
+    DHT_STACK_UNWIND(rename, frame, -1, op_errno, NULL, NULL, NULL, NULL, NULL,
+                     NULL);
     return 0;
 }
 
