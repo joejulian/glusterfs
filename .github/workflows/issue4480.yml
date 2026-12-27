@@ -1,0 +1,45 @@
+name: Geo-replication state file lookup
+on:
+  push:
+    branches: [issue4480-reproducer]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '24.04']
+        source: [v11.1, release-11]
+        include:
+          - ubuntu: '24.04'
+            source: devel
+          - ubuntu: '24.04'
+            source: release-11-plus-4404
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Extract upstream sources
+        run: |
+          case "${{ matrix.source }}" in
+            v11.1) rev=17872ca35668e7385b2af64b89ec94188fd85ca3 ;;
+            release-11*) rev=4221d1df8551c47705ea554ae9cff91291710327 ;;
+            devel) rev=edb85ac1e76b33a9f86638a750456de0fdf4ed3c ;;
+          esac
+          git archive "$rev" geo-replication | tar -x
+          if [[ "${{ matrix.source }}" == release-11-plus-4404 ]]; then
+            git show 85ee7880cc0a1b6b93e660fdcfc0cceaf7f4b228 | git apply
+          fi
+      - name: Query template using the distribution Python
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:${{ matrix.ubuntu }} bash -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends python3
+            python3 --version
+            python3 tests/00-geo-rep/gsyncd-statefile.py geo-replication
+          '
