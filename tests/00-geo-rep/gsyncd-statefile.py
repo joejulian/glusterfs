@@ -19,7 +19,7 @@ def check_state_file(source):
         config = root / "glusterfs"
         config.mkdir()
         log = root / "log"
-        log.mkdir()
+        (log / "geo-replication").mkdir(parents=True)
 
         # Render the two configure templates into an isolated installation.
         settings = (daemon / "conf.py.in").read_text()
