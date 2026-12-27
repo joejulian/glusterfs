@@ -23,7 +23,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Extract upstream sources
         run: |
           case "${{ matrix.source }}" in
@@ -31,9 +30,13 @@ jobs:
             release-11*) rev=4221d1df8551c47705ea554ae9cff91291710327 ;;
             devel) rev=edb85ac1e76b33a9f86638a750456de0fdf4ed3c ;;
           esac
-          git archive "$rev" geo-replication | tar -x
+          git fetch --no-tags --depth=1 origin "$rev"
+          mkdir fixture
+          git archive "$rev" geo-replication | tar -x -C fixture
           if [[ "${{ matrix.source }}" == release-11-plus-4404 ]]; then
-            git show 85ee7880cc0a1b6b93e660fdcfc0cceaf7f4b228 | git apply
+            fix=85ee7880cc0a1b6b93e660fdcfc0cceaf7f4b228
+            git fetch --no-tags --depth=2 origin "$fix"
+            git show "$fix" | git apply --directory=fixture
           fi
       - name: Query template using the distribution Python
         run: |
@@ -41,5 +44,5 @@ jobs:
             apt-get update -qq
             apt-get install -y --no-install-recommends python3
             python3 --version
-            python3 tests/00-geo-rep/gsyncd-statefile.py geo-replication
+            python3 tests/00-geo-rep/gsyncd-statefile.py fixture/geo-replication
           '
