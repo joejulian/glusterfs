@@ -7,6 +7,7 @@ on:
       - .github/workflows/el10.yml
       - glusterfs.spec.in
       - configure.ac
+      - autogen.sh
       - extras/LinuxRPM/**
   pull_request:
     paths: *packaging
