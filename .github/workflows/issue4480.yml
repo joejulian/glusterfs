@@ -32,6 +32,7 @@ jobs:
           esac
           git fetch --no-tags --depth=1 origin "$rev"
           mkdir fixture
+          install -D tests/00-geo-rep/gsyncd-config.t fixture/tests/00-geo-rep/gsyncd-config.t
           git archive "$rev" geo-replication | tar -x -C fixture
           if [[ "${{ matrix.source }}" == release-11-plus-4404 ]]; then
             fix=85ee7880cc0a1b6b93e660fdcfc0cceaf7f4b228
@@ -42,7 +43,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src ubuntu:${{ matrix.ubuntu }} bash -ec '
             apt-get update -qq
-            apt-get install -y --no-install-recommends python3
+            apt-get install -y --no-install-recommends python3 perl
             python3 --version
-            python3 tests/00-geo-rep/gsyncd-statefile.py fixture/geo-replication
+            prove -ve /bin/bash fixture/tests/00-geo-rep/gsyncd-config.t
           '
