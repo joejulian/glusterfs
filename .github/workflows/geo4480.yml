@@ -1,0 +1,18 @@
+name: Geo-replication integration
+on:
+  push:
+    branches: [issue4480-integration-ci]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: .github/ci/setup.sh
+      - run: .github/ci/build.sh
+      - run: .github/ci/regression-setup.sh
+      - run: sudo ./run-tests.sh -c -h georep-config-upgrade.t
